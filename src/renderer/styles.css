@@ -14345,11 +14345,11 @@
     }
 
     .ctx-radial-orb[data-bx-orb-peek="true"][data-bx-edge="right"]:not([aria-expanded="true"]):not(.is-dragging) {
-      transform: translate3d(26px, 0, 0) scale(0.92);
+      transform: translate3d(var(--bx-orb-peek-shift, 0px), 0, 0) scale(0.92);
     }
 
     .ctx-radial-orb[data-bx-orb-peek="true"][data-bx-edge="left"]:not([aria-expanded="true"]):not(.is-dragging) {
-      transform: translate3d(-26px, 0, 0) scale(0.92);
+      transform: translate3d(var(--bx-orb-peek-shift, 0px), 0, 0) scale(0.92);
     }
 
     .ctx-radial-orb[data-bx-orb-peek="true"]:not([aria-expanded="true"]):not(.is-dragging)::after {

@@ -4673,6 +4673,17 @@
     orb.style.top = `${pos.y}px`;
     const edge = (pos.x + 24) < (width / 2) ? 'left' : 'right';
     orb.setAttribute?.('data-bx-edge', edge);
+    const orbWidth = 46;
+    const edgeGap = edge === 'left' ? pos.x : width - pos.x - orbWidth;
+    const canPeek = edgeGap <= 24;
+    orb.setAttribute?.('data-bx-peek-ready', canPeek ? 'true' : 'false');
+    // Move half of the orb outside the viewport, rather than shifting a fixed
+    // distance and leaving the edge handle over a fully visible progress ring.
+    const peekShift = edge === 'left'
+      ? -pos.x - orbWidth / 2
+      : width - pos.x - orbWidth / 2;
+    orb.style.setProperty?.('--bx-orb-peek-shift', `${peekShift}px`);
+    if (!canPeek) orb.removeAttribute?.('data-bx-orb-peek');
   }
 
   function wakeBxOrbFromPeek() {
@@ -4701,7 +4712,8 @@
       if (typeof orb.matches === 'function') {
         try { if (orb.matches(':hover') || orb.matches(':focus-visible')) return; } catch { }
       }
-      if (!orb.getAttribute?.('data-bx-edge')) applyOrbPositionToDom();
+      applyOrbPositionToDom();
+      if (orb.getAttribute?.('data-bx-peek-ready') !== 'true') return;
       orb.setAttribute?.('data-bx-orb-peek', 'true');
     }, Math.max(0, Number(delayMs) || 3000));
   }
