@@ -702,13 +702,18 @@ test('第 4 项浏览器实机布局回归：唯一滚动容器、滚轮顶到�
     const dispatchKey = async (key, code, windowsVirtualKeyCode) => {
       await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code, windowsVirtualKeyCode, nativeVirtualKeyCode: windowsVirtualKeyCode });
       await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode, nativeVirtualKeyCode: windowsVirtualKeyCode });
-      await new Promise((r) => setTimeout(r, 320));
     };
     await dispatchKey('PageDown', 'PageDown', 34);
+    // Native smooth scrolling can outlast a fixed delay on busy macOS runners.
+    await waitForPageReady(cdp, `document.getElementById('ag-cm-host-settings-page').scrollTop > 100`);
     const afterPageDown = await cdp.evaluate(`document.getElementById('ag-cm-host-settings-page').scrollTop`);
     assert.ok(afterPageDown > 100, `真实 PageDown 按键必须驱动滚动容器向下滚动, 实得 scrollTop=${afterPageDown}`);
 
     await dispatchKey('End', 'End', 35);
+    await waitForPageReady(cdp, `(() => {
+      const pg = document.getElementById('ag-cm-host-settings-page');
+      return pg.scrollTop >= pg.scrollHeight - pg.clientHeight - 8;
+    })()`);
     const afterEndMetrics = await cdp.evaluate(`(() => {
       const pg = document.getElementById('ag-cm-host-settings-page');
       const btnClear = pg.shadowRoot.getElementById('ag-ns-btn-clear-cache');
@@ -728,6 +733,7 @@ test('第 4 项浏览器实机布局回归：唯一滚动容器、滚轮顶到�
 
     await cdp.evaluate(`document.getElementById('ag-cm-host-settings-page').focus();`);
     await dispatchKey('Home', 'Home', 36);
+    await waitForPageReady(cdp, `document.getElementById('ag-cm-host-settings-page').scrollTop === 0`);
     const afterHomeScroll = await cdp.evaluate(`document.getElementById('ag-cm-host-settings-page').scrollTop`);
     assert.equal(afterHomeScroll, 0, `真实 Home 按键必须滚回顶部, 实得 scrollTop=${afterHomeScroll}`);
 
