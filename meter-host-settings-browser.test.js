@@ -698,10 +698,11 @@ test('第 4 项浏览器实机布局回归：唯一滚动容器、滚轮顶到�
     // 3.5 使用真实 CDP 键盘事件（PageDown / End / Home + 底部控件焦点可达）取代脚本直接写 scrollTop
     await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: wheelX, y: wheelY, button: 'left', clickCount: 1 });
     await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: wheelX, y: wheelY, button: 'left', clickCount: 1 });
-    await cdp.evaluate(`document.getElementById('ag-cm-host-settings-page').focus();`);
+    await cdp.evaluate(`document.getElementById('ag-cm-host-settings-page').focus({ preventScroll: true });`);
     const dispatchKey = async (key, code, windowsVirtualKeyCode) => {
       await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code, windowsVirtualKeyCode, nativeVirtualKeyCode: windowsVirtualKeyCode });
       await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode, nativeVirtualKeyCode: windowsVirtualKeyCode });
+      await new Promise((r) => setTimeout(r, 320));
     };
     await dispatchKey('PageDown', 'PageDown', 34);
     // Native smooth scrolling can outlast a fixed delay on busy macOS runners.
@@ -712,12 +713,12 @@ test('第 4 项浏览器实机布局回归：唯一滚动容器、滚轮顶到�
     await dispatchKey('End', 'End', 35);
     await waitForPageReady(cdp, `(() => {
       const pg = document.getElementById('ag-cm-host-settings-page');
-      return pg.scrollTop >= pg.scrollHeight - pg.clientHeight - 8;
+      return pg.scrollTop === pg.scrollHeight - pg.clientHeight;
     })()`);
     const afterEndMetrics = await cdp.evaluate(`(() => {
       const pg = document.getElementById('ag-cm-host-settings-page');
       const btnClear = pg.shadowRoot.getElementById('ag-ns-btn-clear-cache');
-      btnClear.focus();
+      btnClear.focus({ preventScroll: true });
       const clearRect = btnClear.getBoundingClientRect();
       const pgRect = pg.getBoundingClientRect();
       return {
@@ -731,7 +732,7 @@ test('第 4 项浏览器实机布局回归：唯一滚动容器、滚轮顶到�
     assert.equal(afterEndMetrics.clearFocused, true, '底部清理缓存按钮必须可通过键盘获得焦点');
     assert.equal(afterEndMetrics.clearInView, true, '真实 End 按键后底部清理缓存按钮必须处于可视区');
 
-    await cdp.evaluate(`document.getElementById('ag-cm-host-settings-page').focus();`);
+    await cdp.evaluate(`document.getElementById('ag-cm-host-settings-page').focus({ preventScroll: true });`);
     await dispatchKey('Home', 'Home', 36);
     await waitForPageReady(cdp, `document.getElementById('ag-cm-host-settings-page').scrollTop === 0`);
     const afterHomeScroll = await cdp.evaluate(`document.getElementById('ag-cm-host-settings-page').scrollTop`);
