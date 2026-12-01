@@ -471,6 +471,8 @@ test('第 4 项浏览器实机布局回归：唯一滚动容器、滚轮顶到�
     '--remote-debugging-port=0',
     `--user-data-dir=${userDataDir}`,
     '--disable-gpu',
+    // Verify native keyboard destinations independently of compositor animation timing.
+    '--disable-smooth-scrolling',
     '--no-first-run',
     '--no-default-browser-check',
     '--window-size=1200,760',
