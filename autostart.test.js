@@ -68,7 +68,8 @@ test('autostart 3: LaunchAgent plist 结构正确并转义特殊字符', () => {
   });
   assert.match(plist, /<key>Label<\/key>\s*<string>com\.elviscjn\.antigravity-context-meter<\/string>/);
   assert.match(plist, /<key>RunAtLoad<\/key>\s*<true\/>/);
-  assert.match(plist, /<key>KeepAlive<\/key>\s*<false\/>/);
+  assert.match(plist, /<key>KeepAlive<\/key>\s*<true\/>/);
+  assert.match(plist, /<key>ThrottleInterval<\/key>\s*<integer>30<\/integer>/);
   assert.match(plist, /<string>\/opt\/node &amp; co\/bin\/node<\/string>/);
   assert.match(plist, /<string>\/Users\/a&lt;b&gt;\/cli\.js<\/string>/);
   assert.match(plist, /<string>--port<\/string>\s*<string>58322<\/string>/);
@@ -76,6 +77,7 @@ test('autostart 3: LaunchAgent plist 结构正确并转义特殊字符', () => {
 
   const args = readLaunchAgentProgramArguments(plist);
   assert.deepEqual(args.slice(1, 3), ['/Users/a<b>/cli.js', 'watch']);
+  assert.ok(args.includes('--no-launch'), '重启后台监控不得强制重新打开用户已退出的客户端');
 });
 
 test('autostart 4: darwin 启用/幂等/停用全流程只写临时目录', async () => {
@@ -96,11 +98,16 @@ test('autostart 4: darwin 启用/幂等/停用全流程只写临时目录', asyn
 
     const afterEnable = getAutostartStatus({ platform: 'darwin', homeDir });
     assert.equal(afterEnable.enabled, true);
-    assert.match(afterEnable.command, /cli\.js watch --port 58322$/);
+    assert.match(afterEnable.command, /cli\.js watch --port 58322 --no-launch$/);
 
     const before = fs.readFileSync(enabled.file, 'utf8');
     const again = await enableAutostart(opts);
     assert.equal(again.action, 'already_enabled');
+    assert.equal(fs.readFileSync(enabled.file, 'utf8'), before);
+
+    fs.writeFileSync(enabled.file, before.replace(/(<key>KeepAlive<\/key>\s*)<true\/>/, '$1<false/>'));
+    const repaired = await enableAutostart(opts);
+    assert.equal(repaired.action, 'updated', '已启用的旧版一次性登录任务也必须能修复');
     assert.equal(fs.readFileSync(enabled.file, 'utf8'), before);
 
     const disabled = await disableAutostart(opts);
