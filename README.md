@@ -25,11 +25,11 @@
 
 免 TUN 功能需要可用的本地代理. 不是免费网络服务.
 
-目前主要在 Windows 桌面客户端实机验证. macOS 兼容与完整性校验边界如下:
+macOS 默认使用 watch 入口；Windows 保留 ASAR 安装入口。兼容与完整性校验范围如下:
 
 - **2.34.0 窗口加载锚点 (`loadHubWindowUrl`)**: 已同步适配并通过跨平台安装/升级/还原自动化测试验证.
 - **macOS `ElectronAsarIntegrity` 与应用包签名**: `node cli.js check` 会预检签名和 ASAR 完整性. 对启用 `ElectronAsarIntegrity` 或带发行方签名的 `.app`，`install` 和 `recover` 默认拦截改盘并推荐免改盘 **`node cli.js watch`**. 改写 `app.asar` 会影响签名验证，可能导致客户端或定时任务的 `language_server` 无法启动.
-- **实机未覆盖说明**: 本版构建期无 macOS 物理实机, macOS 上真实冷启动、Keychain/TCC 系统签名表现与真机 `watch` 交互仍待社区实际反馈核实. IDE 专属支持正在规划开发.
+- **验证范围**：已在 Apple Silicon Mac 上运行自动化回归与隔离 Mach-O 签名、执行、恢复验证，并生成 Intel / Apple Silicon 发布包。真实客户端的 watch 界面交互、Keychain/TCC 授权仍需单独验收；已配置 Apple Silicon / Intel 双架构 macOS CI。
 
 ## 界面语言
 
@@ -69,7 +69,14 @@ node cli.js status
 - **Windows**：
   - 安装 / 更新：双击运行 [`install.bat`](install.bat)
   - 卸载 / 还原：双击运行 [`uninstall.bat`](uninstall.bat)
-- **macOS / Linux**：
+- **macOS**：
+  - 安装 Node.js 22.4 或更新版本后，双击 `start-macos.command`，或运行 `./install.sh`。默认启动 watch，终端需保持打开。
+  - 已运行的 Antigravity 若未开启 CDP，请保存工作并正常退出，再运行上述入口。
+  - watch 启动客户端时会传递已有代理环境变量；无自定义代理时读取 macOS 静态 HTTP/HTTPS 系统代理。PAC 自动代理需要自行设置 `HTTPS_PROXY`。
+  - 停止 watch：终端按 Ctrl+C 或运行 `node cli.js stop-watch`；旧 ASAR 安装可用 `./uninstall.sh` 还原。
+  - 需要测试 ASAR 写入时显式执行 `./install.sh --force-mac-asar`。
+  - 从源码下载或克隆后，如果提示没有执行权限，先运行 `chmod +x start-macos.command install.sh uninstall.sh`；也可直接运行 `bash install.sh`。发布 ZIP 已包含执行权限。
+- **Linux**：
   - 安装 / 更新：`./install.sh`
   - 卸载 / 还原：`./uninstall.sh`
 
@@ -112,6 +119,10 @@ node cli.js enhance-restore
 如果旧版插件目录里的 `cli.js` 不认识 `update`，请从 [GitHub Releases](https://github.com/elviscjn-cjn/antigravity-context-viewer/releases) 下载包含该命令的插件包，解压到新目录后在该目录运行 `node cli.js watch`。插件更新与 Antigravity 客户端更新独立。macOS 签名已经损坏时，先换回官方客户端并确认定时任务可运行，再使用 `watch`。
 
 ---
+
+## macOS 发布包
+
+在仓库目录运行 `node scripts/package-release.js --platform darwin`，生成 Intel 和 Apple Silicon 两个 ZIP 及 SHA-256 清单，输出位于 `dist/release/`。此路径可在 Mac 上独立构建。省略 `--platform` 仍按原流程生成全部平台包，并校验 Windows helper 来源。
 
 ## 🧪 自动化测试 (Testing)
 

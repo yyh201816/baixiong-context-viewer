@@ -35,7 +35,7 @@ const { restore, tryHotDispose } = require('./restore');
 const { resolvePython, syncLiveRuntimeBundle, getStagedLiveRuntime, OFFICIAL_REPO } = require('./meter-collector');
 const { compareVersions } = require('./meter-core');
 const { PROJECT_VERSION } = require('./modules-config');
-const { redactProxyUrl } = require('./meter-proxy');
+const { redactProxyUrl, buildMacHostLaunchEnv, buildMacOpenProxyArgs } = require('./meter-proxy');
 const { analyzeBinary, analyzeBinaryAsync, applyUnlock, restoreUnlock, detectCliBinary, AUTHOR_INFO } = require('./meter-context-unlock');
 
 const asar = loadAsarEngine();
@@ -439,10 +439,12 @@ async function launchAntigravityHostWithCdp(target, port, options = {}) {
   }
   const cleanEnv = buildCleanHostLaunchEnv(options.env || process.env);
   if (target.platform === 'darwin' && target.appBundlePath) {
-    execFileSync('open', ['-a', target.appBundlePath, '--args', `--remote-debugging-port=${port}`], {
+    const launchEnv = buildMacHostLaunchEnv(cleanEnv);
+    execFileSync('/usr/bin/open', ['-a', target.appBundlePath, ...buildMacOpenProxyArgs(launchEnv),
+      '--args', `--remote-debugging-port=${port}`], {
       stdio: 'ignore',
       timeout: 10000,
-      env: cleanEnv
+      env: launchEnv
     });
     return;
   }

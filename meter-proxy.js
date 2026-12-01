@@ -310,6 +310,57 @@ function buildCliProxyEnv(baseEnv = process.env, options = {}) {
 }
 
 /**
+ * macOS GUI launches do not reliably inherit the caller's proxy environment.
+ * Prefer explicit environment/configuration, then the system's static HTTP proxy.
+ */
+function buildMacHostLaunchEnv(baseEnv = process.env, options = {}) {
+  const env = { ...baseEnv };
+  const proxyKeys = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'ALL_PROXY', 'all_proxy'];
+  if (!proxyKeys.some(key => env[key])) {
+    applyProxyEnvironment(env, { ...options, launchEnv: baseEnv });
+  }
+  if (!proxyKeys.some(key => env[key]) && !detectProxyConfig(options).parseError) {
+    try {
+      const exec = options.execFileSync || require('child_process').execFileSync;
+      const output = exec('/usr/sbin/scutil', ['--proxy'], {
+        encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore']
+      });
+      const settings = {};
+      for (const line of String(output).split(/\r?\n/)) {
+        const match = line.match(/^\s*(HTTPSEnable|HTTPSProxy|HTTPSPort|HTTPEnable|HTTPProxy|HTTPPort)\s*:\s*(.*?)\s*$/);
+        if (match) settings[match[1]] = match[2];
+      }
+      for (const protocol of ['HTTP', 'HTTPS']) {
+        const host = settings[protocol + 'Proxy'];
+        const port = settings[protocol + 'Port'];
+        if (settings[protocol + 'Enable'] !== '1' || !host || !/^\d+$/.test(port || '')) continue;
+        const authority = host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
+        const proxy = `http://${authority}:${port}`;
+        if (!parseAndValidateProxyUrl(proxy).ok) continue;
+        env[protocol + '_PROXY'] = proxy;
+        env[protocol.toLowerCase() + '_proxy'] = proxy;
+      }
+    } catch {
+      // PAC-only configurations and unavailable system settings keep the existing environment.
+    }
+  }
+  if (proxyKeys.some(key => env[key])) {
+    const bypass = new Set([env.NO_PROXY, env.no_proxy].filter(Boolean)
+      .flatMap(value => String(value).split(',')).map(value => value.trim()).filter(Boolean));
+    for (const host of ['localhost', '127.0.0.1', '::1']) bypass.add(host);
+    env.NO_PROXY = env.no_proxy = [...bypass].join(',');
+  }
+  return env;
+}
+
+function buildMacOpenProxyArgs(env) {
+  const keys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY',
+    'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy'];
+  return keys.filter(key => typeof env[key] === 'string')
+    .flatMap(key => ['--env', `${key}=${env[key]}`]);
+}
+
+/**
  * 判断主机名是否为本机回环地址，确保本机回调与本地服务绝不误经远端代理。
  */
 function isLoopbackHost(hostname) {
@@ -1144,6 +1195,8 @@ module.exports = {
   detectProxyConfig,
   applyProxyEnvironment,
   buildCliProxyEnv,
+  buildMacHostLaunchEnv,
+  buildMacOpenProxyArgs,
   resolveAntigravityExecutable,
   isProxyLaunchHostRunning,
   buildHostProxyLaunchSpec,

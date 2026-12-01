@@ -48,7 +48,11 @@ node cli.js status
 
 ### Method 1: Scripts
 - **Windows**: Run [`install.bat`](install.bat) / [`uninstall.bat`](uninstall.bat)
-- **macOS / Linux**: Run `./install.sh` / `./uninstall.sh`
+- **macOS**: Install Node.js 22.4+, then double-click `start-macos.command` or run `./install.sh`. This starts patch-free watch mode; keep its terminal open. If Antigravity is already running without CDP, save your work and quit it normally before starting the launcher. Existing proxy environment variables are forwarded to the app; otherwise static macOS HTTP/HTTPS proxies are detected. PAC users should configure `HTTPS_PROXY`. Stop watch with Ctrl+C or `node cli.js stop-watch`; use `./uninstall.sh` to restore an older ASAR installation. Explicit ASAR testing remains available via `./install.sh --force-mac-asar`.
+  - For source downloads/clones without executable permissions, run `chmod +x start-macos.command install.sh uninstall.sh`, or use `bash install.sh`. Release ZIPs already include executable permissions.
+- **Linux**: Run `./install.sh` / `./uninstall.sh`.
+
+Build both macOS release ZIPs locally with `node scripts/package-release.js --platform darwin`. Outputs and SHA-256 checksums are written to `dist/release/`. Building all platforms still requires the verified Windows helper.
 
 ### Method 2: CLI Manager
 ```bash
@@ -72,7 +76,7 @@ If your plugin copy does not recognize `update`, download a plugin package with 
 > **Antigravity v2.34.0 & macOS `ElectronAsarIntegrity` Support Scope**:
 > - **Window-loader anchor (`loadHubWindowUrl`)**: Verified across clean install, upgrade (`v2.33.0 -> v2.34.0`), and lossless restore tests.
 > - **macOS `ElectronAsarIntegrity` and code signing**: `node cli.js check` reports signing and ASAR integrity status. `install` and `recover` block patching when `ElectronAsarIntegrity` is enabled or the application bundle has a publisher signature. Use patch-free **`node cli.js watch`** on these bundles. Modifying `app.asar` can invalidate the signature and prevent the app or its scheduled-task `language_server` from launching.
-> - **Unverified on real Mac hardware**: No physical macOS host was available during this release cycle; real macOS cold-boot signature behavior and desktop UI interactions await community hardware feedback.
+> - **Validation scope**: Automated regression and isolated Mach-O signing, execution, and restoration checks have run on an Apple Silicon Mac. Both Apple Silicon and Intel ZIPs build locally, and CI is configured for both architectures. Real-client watch UI interactions and Keychain/TCC authorization still need separate acceptance testing.
 
 ---
 

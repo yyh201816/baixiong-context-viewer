@@ -751,7 +751,11 @@ test('第 4 项浏览器实机布局回归：唯一滚动容器、滚轮顶到�
       document.documentElement.setAttribute('data-theme', 'light');
     })()`);
     await cdp.send('Emulation.setDeviceMetricsOverride', { width: 960, height: 500, deviceScaleFactor: 1, mobile: false });
-    await new Promise((r) => setTimeout(r, 280));
+    // Theme observation and the CSS transition can span several frames on macOS.
+    await waitForPageReady(cdp, `(() => {
+      const sw = document.getElementById('ag-cm-host-settings-page')?.shadowRoot?.getElementById('ag-ns-sw-betaChannel');
+      return sw && getComputedStyle(sw).backgroundColor === 'rgb(37, 99, 235)';
+    })()`);
 
     const lightShortMetrics = await cdp.evaluate(`(() => {
       const pg = document.getElementById('ag-cm-host-settings-page');
@@ -780,6 +784,58 @@ test('第 4 项浏览器实机布局回归：唯一滚动容器、滚轮顶到�
 
     const shotLightShort = await cdp.send('Page.captureScreenshot', { format: 'png' });
     fs.writeFileSync(path.join(shotDir, '03-native-settings-light-short-window.png'), Buffer.from(shotLightShort.data, 'base64'));
+
+    // Free-floating orbs must not acquire an edge handle in the middle of a window.
+    // At either edge, half the orb is hidden; hover and click restore its full menu.
+    const orbExpr = "document.getElementById('ag-context-meter-radial-host').shadowRoot.getElementById('ctx-radial-orb')";
+    await cdp.evaluate(`window.__AGContextMeter.setRadialOrbEnabledForTest(true, { persist: false })`);
+    const orbRect = () => cdp.evaluate(`(() => { const o = ${orbExpr}; const r = o.getBoundingClientRect(); return {
+      x: r.x, y: r.y, width: r.width, right: r.right,
+      peek: o.getAttribute('data-bx-orb-peek'), handle: getComputedStyle(o, '::after').content
+    }; })()`);
+    const dragOrb = async (x, y) => {
+      await cdp.evaluate(`window.__AGContextMeter.triggerOrbEdgePeekForTest(false)`);
+      await new Promise(r => setTimeout(r, 460));
+      const rect = await orbRect();
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: rect.x + 23, y: rect.y + 23 });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: rect.x + 23, y: rect.y + 23, button: 'left', clickCount: 1 });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + 23, y: y + 23, button: 'left', buttons: 1 });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: x + 23, y: y + 23, button: 'left', clickCount: 1 });
+      await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 100, y: 20 });
+    };
+    for (const width of [1200, 420]) {
+      await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 500, deviceScaleFactor: 1, mobile: false });
+      await dragOrb(Math.round(width / 2 - 23), 80);
+      await new Promise(r => setTimeout(r, 3500));
+      const free = await orbRect();
+      assert.equal(free.peek, null, '窗口中间不能进入半隐藏态或显示蓝色竖条');
+      assert.equal(free.handle, 'none');
+      assert.ok(Math.abs(free.x - Math.round(width / 2 - 23)) < 1);
+      assert.equal(free.width, 46);
+      const shot = await cdp.send('Page.captureScreenshot', { format: 'png', clip: {
+        x: free.x - 18, y: free.y - 18, width: 82, height: 82, scale: 2
+      } });
+      fs.writeFileSync(path.join(shotDir, `orb-free-${width}.png`), Buffer.from(shot.data, 'base64'));
+      for (const edge of ['left', 'right']) {
+        await dragOrb(edge === 'left' ? 12 : width - 58, 80);
+        await waitForPageReady(cdp, `${orbExpr}.getAttribute('data-bx-orb-peek') === 'true'`);
+        await new Promise(r => setTimeout(r, 460));
+        const peek = await orbRect();
+        const visible = Math.min(width, peek.right) - Math.max(0, peek.x);
+        assert.ok(visible >= 20 && visible <= 24, `${edge} edge must show half the orb, got ${visible}px`);
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: edge === 'left' ? 18 : width - 18, y: peek.y + 20 });
+        await waitForPageReady(cdp, `${orbExpr}.getAttribute('data-bx-orb-peek') === null`);
+        await new Promise(r => setTimeout(r, 460));
+        const awake = await orbRect();
+        assert.equal(awake.width, 46);
+        assert.ok(awake.x >= 0 && awake.right <= width, '唤醒后整个圆环必须回到窗口内');
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: awake.x + 23, y: awake.y + 23, button: 'left', clickCount: 1 });
+        await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: awake.x + 23, y: awake.y + 23, button: 'left', clickCount: 1 });
+        await waitForPageReady(cdp, `${orbExpr}.getAttribute('aria-expanded') === 'true'`);
+        await cdp.evaluate(`window.__AGContextMeter.closeRadialMenuForTest(true)`);
+      }
+    }
+
   } finally {
     if (cdp) cdp.close();
     try { chromeProc.kill(); } catch { }
