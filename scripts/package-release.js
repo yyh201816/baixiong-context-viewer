@@ -74,8 +74,8 @@ const COMMON_FILES = [
 const PLATFORMS = [
   { name: 'windows_amd64', scripts: ['install.bat', 'uninstall.bat', 'scripts/cli-window-helper.exe'] },
   { name: 'windows_arm64', scripts: ['install.bat', 'uninstall.bat', 'scripts/cli-window-helper.exe'] },
-  { name: 'darwin_amd64', scripts: ['install.sh', 'uninstall.sh'] },
-  { name: 'darwin_arm64', scripts: ['install.sh', 'uninstall.sh'] },
+  { name: 'darwin_amd64', scripts: ['install.sh', 'uninstall.sh', 'start-macos.command'] },
+  { name: 'darwin_arm64', scripts: ['install.sh', 'uninstall.sh', 'start-macos.command'] },
   { name: 'linux_amd64', scripts: ['install.sh', 'uninstall.sh'] },
   { name: 'linux_arm64', scripts: ['install.sh', 'uninstall.sh'] }
 ];
@@ -284,7 +284,7 @@ function createReleaseZip(fileList, helperPath) {
     central.writeUInt32LE(0x02014b50);
     central.writeUInt16LE(0x0314, 4); // Unix attributes
     fields.copy(central, 6);
-    const mode = relative.endsWith('.sh') ? 0o100755 : 0o100644;
+    const mode = (relative.endsWith('.sh') || relative.endsWith('.command')) ? 0o100755 : 0o100644;
     central.writeUInt32LE(mode * 65536, 38);
     central.writeUInt32LE(localOffset, 42);
     localChunks.push(local, name, packed);
@@ -317,14 +317,28 @@ function packagePlatform(plat, version, options = {}) {
   return { name: zipFilename, path: zipPath, sha256: sha, size: sz };
 }
 
+function selectPlatforms(selection) {
+  if (!selection || selection === 'all') return PLATFORMS;
+  const names = String(selection).split(',').map(name => name.trim());
+  const selected = new Set();
+  for (const name of names) {
+    const matches = PLATFORMS.filter(platform => platform.name === name || platform.name.startsWith(name + '_'));
+    if (!matches.length) throw new Error(`Unknown release platform: ${name}`);
+    for (const platform of matches) selected.add(platform);
+  }
+  return [...selected];
+}
+
 function main(options = {}) {
-  const helperInfo = ensureWindowsHelper(options);
+  const platforms = selectPlatforms(options.platforms);
+  const helperInfo = platforms.some(platform => platform.name.startsWith('windows_'))
+    ? ensureWindowsHelper(options) : {};
   const targetDistDir = options.distDir ? path.resolve(options.distDir) : DIST_DIR;
 
   try {
     if (!options.skipBuild) {
       console.log('[Packaging] Building latest meter-renderer.js from src/renderer/...');
-      execFileSync('node', [path.join(ROOT_DIR, 'scripts', 'build-renderer.js')], { stdio: 'inherit' });
+      execFileSync(process.execPath, [path.join(ROOT_DIR, 'scripts', 'build-renderer.js')], { stdio: 'inherit' });
     }
 
     const version = getVersion();
@@ -334,7 +348,7 @@ function main(options = {}) {
     // 相同载荷必须产出逐字节一致的资产：按载荷签名复用已生成的包，
     // 彻底消除归档器在条目元数据与读取顺序上的非确定性
     const builtBySignature = new Map();
-    for (const plat of PLATFORMS) {
+    for (const plat of platforms) {
       const signature = JSON.stringify({
         version,
         files: [...COMMON_FILES, ...plat.scripts].slice().sort(),
@@ -377,8 +391,12 @@ function main(options = {}) {
 }
 
 if (require.main === module) {
-  main();
+  const index = process.argv.indexOf('--platform');
+  if (index !== -1 && (!process.argv[index + 1] || process.argv[index + 1].startsWith('--'))) {
+    throw new Error('--platform requires darwin, linux, windows, all, or a platform name');
+  }
+  main({ platforms: index === -1 ? undefined : process.argv[index + 1] });
 }
 
-module.exports = { main, packagePlatform, ensureWindowsHelper, supportsCscDeterministicFlag };
+module.exports = { main, selectPlatforms, packagePlatform, ensureWindowsHelper, supportsCscDeterministicFlag };
 

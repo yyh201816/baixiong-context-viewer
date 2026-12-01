@@ -1993,12 +1993,11 @@ test('ELV-44 & ELV-62: bootProxySnapshot 严禁未注入即虚报 active，部�
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-partial-boot-'));
   const prevStateDir = process.env.AG_METER_STATE_DIR;
   const prevAsarPath = process.env.AG_ASAR_PATH;
-  const prevHttp = process.env.HTTP_PROXY;
-  const prevHttps = process.env.HTTPS_PROXY;
+  const proxyKeys = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy'];
+  const savedProxies = Object.fromEntries(proxyKeys.map(key => [key, process.env[key]]));
   try {
     process.env.AG_METER_STATE_DIR = tmpDir;
-    delete process.env.HTTP_PROXY;
-    delete process.env.HTTPS_PROXY;
+    for (const key of proxyKeys) delete process.env[key];
     delete globalThis.__AG_PROXY_BOOT_INFO__;
 
     // 写入开启免 TUN 的配置，但当前进程并未启动注入 -> bootProxySnapshot 不应虚报 active
@@ -2044,8 +2043,10 @@ test('ELV-44 & ELV-62: bootProxySnapshot 严禁未注入即虚报 active，部�
   } finally {
     if (prevStateDir === undefined) delete process.env.AG_METER_STATE_DIR; else process.env.AG_METER_STATE_DIR = prevStateDir;
     if (prevAsarPath === undefined) delete process.env.AG_ASAR_PATH; else process.env.AG_ASAR_PATH = prevAsarPath;
-    if (prevHttp === undefined) delete process.env.HTTP_PROXY; else process.env.HTTP_PROXY = prevHttp;
-    if (prevHttps === undefined) delete process.env.HTTPS_PROXY; else process.env.HTTPS_PROXY = prevHttps;
+    for (const key of proxyKeys) {
+      if (savedProxies[key] === undefined) delete process.env[key];
+      else process.env[key] = savedProxies[key];
+    }
     delete require.cache[require.resolve('./meter-main')];
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -281,7 +281,9 @@ test('交付验证 3: 隔离环境更新下载、校验与解压安装完整演�
     version: '0.9.0',
     currentVersion: '0.8.10',
     _requestGithubUrl: mockFetcher,
-    _spawn: mockSpawn
+    _spawn: mockSpawn,
+    // Keep this simulated installer independent of any signed app installed on the runner.
+    targetPath: path.join(tmpDir, 'app.asar')
   });
 
   if (!updateRes.ok) {

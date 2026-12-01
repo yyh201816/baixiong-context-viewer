@@ -138,6 +138,10 @@ function collectPythonCandidates(options = {}) {
       } catch {}
     }
   } else {
+    // Honor the user's PATH (including Homebrew/pyenv) before fixed fallback locations.
+    for (const command of ['python3', 'python']) {
+      candidates.push({ command, preferBare: true });
+    }
     for (const p of [
       path.join(home, '.gemini/antigravity-cli/runtimes/python/bin/python3'),
       '/opt/homebrew/bin/python3',
@@ -148,10 +152,6 @@ function collectPythonCandidates(options = {}) {
       try {
         if (fs.existsSync(p)) candidates.push({ command: p, preferBare: false });
       } catch {}
-    }
-    const bareCmds = ['python3', 'python'];
-    for (const cmd of bareCmds) {
-      candidates.push({ command: cmd, preferBare: true });
     }
   }
   return candidates;
@@ -226,7 +226,7 @@ function resolvePosixCommandInPath(cmdName, envPath = process.env.PATH) {
 function formatResolvedPythonResult(cand, parsed, resolvedPosix, targetPlatform) {
   const command = targetPlatform !== 'win32' && cand.preferBare
     ? (resolvedPosix || parsed.executable || cand.command)
-    : (cand.preferBare ? cand.command : (parsed.executable || cand.command));
+    : (targetPlatform !== 'win32' || cand.preferBare ? cand.command : (parsed.executable || cand.command));
   return {
     ok: true,
     command,

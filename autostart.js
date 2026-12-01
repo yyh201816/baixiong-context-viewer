@@ -72,12 +72,15 @@ function buildWatchArgs(options = {}) {
   const scriptPath = resolveScriptPath(options.scriptPath);
   const args = [scriptPath, 'watch'];
   if (options.port) args.push('--port', String(options.port));
+  if (options.noLaunch) args.push('--no-launch');
   return args;
 }
 
 function buildLaunchAgentPlist(options = {}) {
   const nodePath = resolveNodePath(options.nodePath);
-  const args = [nodePath, ...buildWatchArgs(options)];
+  // launchd restarts the watcher after it exits. Wait for the user's app instead
+  // of reopening Antigravity every time they intentionally quit it.
+  const args = [nodePath, ...buildWatchArgs({ ...options, noLaunch: true })];
   const homeDir = options.homeDir || os.homedir();
   const logPath = options.logPath || path.join(homeDir, 'Library', 'Logs', 'antigravity-context-meter.log');
   const label = options.label || LABEL;
@@ -103,7 +106,9 @@ ${args.map((a) => `    <string>${escapeXml(a)}</string>`).join('\n')}
   <key>RunAtLoad</key>
   <true/>
   <key>KeepAlive</key>
-  <false/>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
   <key>ProcessType</key>
   <string>Interactive</string>
   <key>StandardOutPath</key>
@@ -186,7 +191,10 @@ async function enableAutostart(options = {}) {
     return { ok: false, action: 'unsupported', ...status };
   }
   if (status.enabled && !options.force) {
-    return { ok: true, action: 'already_enabled', ...status };
+    // Re-enabling also repairs stale paths and older one-shot LaunchAgents.
+    const upToDate = target.kind !== 'launchagent' ||
+      fs.readFileSync(target.file, 'utf8') === buildLaunchAgentPlist(options);
+    if (upToDate) return { ok: true, action: 'already_enabled', ...status };
   }
 
   if (target.kind === 'launchagent') {
