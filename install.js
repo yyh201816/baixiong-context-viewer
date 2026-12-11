@@ -126,12 +126,103 @@ async function shutdownLiveHostGracefully(liveInfo) {
   }
 }
 
+function resolveChineseRuntimeAssets(stateDir = null) {
+  const homeDir = os.homedir();
+  const localAppDir = process.platform === 'win32'
+    ? (process.env.LOCALAPPDATA || path.join(homeDir, 'AppData', 'Local'))
+    : (process.platform === 'darwin'
+      ? path.join(homeDir, 'Library', 'Application Support')
+      : path.join(homeDir, '.local', 'state'));
+  const extraBase = stateDir ? [path.join(stateDir, 'i18n')] : [];
+  const dictCandidates = [
+    path.join(__dirname, 'i18n', 'zh-CN.json'),
+    path.join(__dirname, 'src', 'i18n', 'zh-CN.json'),
+    path.join(__dirname, 'dist', 'i18n', 'zh-CN.json'),
+    path.join(__dirname, '..', 'i18n', 'zh-CN.json'),
+    ...extraBase.map(dir => path.join(dir, 'zh-CN.json')),
+    path.join(localAppDir, 'AntigravityContextMeter', 'i18n', 'zh-CN.json')
+  ];
+  const runtimeCandidates = [
+    path.join(__dirname, 'i18n', 'i18n-runtime.js'),
+    path.join(__dirname, 'src', 'i18n', 'i18n-runtime.js'),
+    path.join(__dirname, 'dist', 'i18n', 'i18n-runtime.js'),
+    path.join(__dirname, '..', 'i18n', 'i18n-runtime.js'),
+    ...extraBase.map(dir => path.join(dir, 'i18n-runtime.js')),
+    path.join(localAppDir, 'AntigravityContextMeter', 'i18n', 'i18n-runtime.js')
+  ];
+  const dictPath = dictCandidates.find(p => fs.existsSync(p));
+  const runtimePath = runtimeCandidates.find(p => fs.existsSync(p));
+  if (!dictPath || !runtimePath) return null;
+  return {
+    dictPath,
+    runtimePath,
+    dictContent: fs.readFileSync(dictPath, 'utf8'),
+    runtimeContent: fs.readFileSync(runtimePath, 'utf8')
+  };
+}
+
+function normalizeLiveChineseConfig(chineseConfig) {
+  const ch = chineseConfig && typeof chineseConfig === 'object' ? chineseConfig : {};
+  const enabled = Boolean(ch.enabled === true && String(ch.language || '').toLowerCase() !== 'en');
+  return {
+    enabled,
+    language: ch.language || (enabled ? 'zh-CN' : 'en'),
+    brandTitle: ch.brandTitle || 'english'
+  };
+}
+
+function buildLiveChineseInjectionExpression(chineseConfig, assets) {
+  const normalized = normalizeLiveChineseConfig(chineseConfig);
+  const cfgJson = JSON.stringify(normalized);
+  const dictText = assets && assets.dictContent ? assets.dictContent.trim() : '{}';
+  const runtimeText = assets && assets.runtimeContent ? assets.runtimeContent : '';
+  return `(function() {
+  try {
+    var _i18nConfig = ${cfgJson};
+    if (typeof window !== 'undefined') {
+      window.__AGY_I18N_CONFIG__ = _i18nConfig;
+    }
+    if (typeof globalThis !== 'undefined') {
+      globalThis.__AGY_I18N_CONFIG__ = _i18nConfig;
+    }
+    var _alreadyLoaded = Boolean(typeof window !== 'undefined' && (window.__AGY_I18N_LIVE_LOADED__ || typeof window.__AGY_RUN_FULL_SCAN__ === 'function'));
+    if (_alreadyLoaded) {
+      if ((_i18nConfig.enabled || _i18nConfig.brandTitle !== 'english') && typeof window.__AGY_RUN_FULL_SCAN__ === 'function') {
+        window.__AGY_RUN_FULL_SCAN__();
+      }
+      return { loaded: true, reused: true, enabled: _i18nConfig.enabled, brandTitle: _i18nConfig.brandTitle };
+    }
+    if (!_i18nConfig.enabled && _i18nConfig.brandTitle === 'english') {
+      return { loaded: false, skipped: true, enabled: false, brandTitle: _i18nConfig.brandTitle };
+    }
+    var _dictData = ${dictText};
+    if (typeof window !== 'undefined') {
+      window.__AGY_I18N_DATA__ = _dictData;
+    }
+    if (typeof globalThis !== 'undefined') {
+      globalThis.__AGY_I18N_DATA__ = _dictData;
+    }
+    ${runtimeText}
+    if (typeof window !== 'undefined') {
+      window.__AGY_I18N_LIVE_LOADED__ = true;
+      if (typeof window.__AGY_RUN_FULL_SCAN__ === 'function') {
+        window.__AGY_RUN_FULL_SCAN__();
+      }
+    }
+    return { loaded: true, reused: false, enabled: _i18nConfig.enabled, brandTitle: _i18nConfig.brandTitle };
+  } catch (e) {
+    return { loaded: false, error: e && e.message ? e.message : String(e) };
+  }
+})()`;
+}
+
 async function tryHotInjectDetailed(options = {}) {
   const report = {
     ok: false,
     reason: null,
     windowCount: 0,
     injectedCount: 0,
+    chineseInjected: false,
     backendSource: options.backendSource || null,
     backendVersion: options.backendVersion || null,
     backendVerified: false,
@@ -211,9 +302,19 @@ async function tryHotInjectDetailed(options = {}) {
       if (historyData && !historyData.loading) cachedHistory = historyData;
     } catch { }
 
+    const normalizedChinese = normalizeLiveChineseConfig(cachedChineseConfig);
+    const shouldTryChineseHotInject = Boolean(
+      options.injectChinese !== false &&
+      (normalizedChinese.enabled || normalizedChinese.brandTitle !== 'english')
+    );
+    const chineseAssets = shouldTryChineseHotInject ? resolveChineseRuntimeAssets(stateDir) : null;
+    const chineseExpr = chineseAssets
+      ? buildLiveChineseInjectionExpression(normalizedChinese, chineseAssets)
+      : null;
+
     for (const target of targets) {
       const targetOrigin = new URL(target.url).origin;
-      const winEntry = { origin: targetOrigin, injected: false, rendererVersion: null, backendSource: null, backendVersion: null, error: null };
+      const winEntry = { origin: targetOrigin, injected: false, chineseInjected: false, rendererVersion: null, backendSource: null, backendVersion: null, error: null };
       let cdpClient = null;
       try {
         cdpClient = await createCdpClient(target.webSocketDebuggerUrl, { timeoutMs: 5000 });
@@ -260,6 +361,20 @@ async function tryHotInjectDetailed(options = {}) {
         if (evalRes && !evalRes.exceptionDetails) {
           winEntry.injected = true;
           report.injectedCount++;
+          if (chineseExpr) {
+            try {
+              const zhRes = await evalExpr(chineseExpr, 10000);
+              const zhVal = zhRes?.result?.value;
+              if (!zhRes?.exceptionDetails && zhVal && zhVal.loaded === true) {
+                winEntry.chineseInjected = true;
+                report.chineseInjected = true;
+              }
+            } catch { }
+          } else if (cachedChineseConfig && !normalizedChinese.enabled && normalizedChinese.brandTitle === 'english') {
+            try {
+              await evalExpr('if (window.__AGY_I18N_CONFIG__) { window.__AGY_I18N_CONFIG__ = ' + JSON.stringify(normalizedChinese) + '; }', 2000);
+            } catch { }
+          }
           try {
             const verifyRes = await evalExpr(`(async () => {
               const api = window.__AGContextMeter;
@@ -1027,6 +1142,8 @@ module.exports = {
   findAsarPath,
   tryHotInject,
   tryHotInjectDetailed,
+  resolveChineseRuntimeAssets,
+  buildLiveChineseInjectionExpression,
   probeLiveHostRuntimeInfo,
   shutdownLiveHostGracefully,
   extractAsarFile,

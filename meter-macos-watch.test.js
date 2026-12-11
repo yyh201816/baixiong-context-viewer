@@ -779,3 +779,140 @@ test('PR #43: live/watch 自动启动(含特殊路径与多窗口)、已有 CDP 
     assert.equal(launchedTarget?.execPath, specialTarget.execPath);
   }
 });
+
+test('macOS 免改盘汉化热注入：i18n 表达式加载、幂等复用与 watch 自动同步', async () => {
+  const vm = require('vm');
+  const { resolveChineseRuntimeAssets, buildLiveChineseInjectionExpression } = require('./install');
+  const { saveModulesConfig, loadModulesConfig } = require('./modules-config');
+
+  const assets = resolveChineseRuntimeAssets();
+  assert.ok(assets && assets.dictContent && assets.runtimeContent, '应能定位到 i18n/zh-CN.json 与 i18n/i18n-runtime.js');
+
+  // 1. 禁用状态下不加载运行脚本
+  const skipExpr = buildLiveChineseInjectionExpression({ enabled: false, language: 'en', brandTitle: 'english' }, assets);
+  const skipWin = {};
+  const skipSandbox = { window: skipWin, globalThis: skipWin };
+  const skipRes = vm.runInNewContext(skipExpr, skipSandbox);
+  assert.equal(skipRes.loaded, false);
+  assert.equal(skipRes.skipped, true);
+
+  // 2. 开启状态下首次加载并设置 __AGY_I18N_LIVE_LOADED__，二次调用幂等复用且触发 __AGY_RUN_FULL_SCAN__
+  const mockAssets = {
+    dictContent: '{"exact":{"Settings":"设置"}}',
+    runtimeContent: 'window.__AGY_RUN_FULL_SCAN__ = function() { window.__scanCount = (window.__scanCount || 0) + 1; };'
+  };
+  const liveWin = {};
+  const liveSandbox = { window: liveWin, globalThis: liveWin };
+  const enableExpr = buildLiveChineseInjectionExpression({ enabled: true, language: 'zh-CN', brandTitle: 'english' }, mockAssets);
+  const firstRes = vm.runInNewContext(enableExpr, liveSandbox);
+  assert.equal(firstRes.loaded, true);
+  assert.equal(firstRes.reused, false);
+  assert.equal(liveWin.__AGY_I18N_LIVE_LOADED__, true);
+  assert.equal(liveWin.__AGY_I18N_DATA__.exact.Settings, '设置');
+  assert.equal(liveWin.__scanCount, 1);
+
+  const brandExpr = buildLiveChineseInjectionExpression({ enabled: true, language: 'zh-CN', brandTitle: 'translated' }, mockAssets);
+  const secondRes = vm.runInNewContext(brandExpr, liveSandbox);
+  assert.equal(secondRes.loaded, true);
+  assert.equal(secondRes.reused, true);
+  assert.equal(liveWin.__AGY_I18N_CONFIG__.brandTitle, 'translated');
+  assert.equal(liveWin.__scanCount, 2);
+
+  // 3. watch 循环检测到配置开启汉化但窗口 chineseActive=false 时自动触发热注入
+  const tmpState = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-watch-zh-'));
+  try {
+    const cfg = loadModulesConfig({ stateDir: tmpState });
+    cfg.modules.meter.enabled = true;
+    cfg.modules.chinese.enabled = true;
+    cfg.modules.chinese.language = 'zh-CN';
+    saveModulesConfig(cfg, { stateDir: tmpState });
+
+    const expectedVersion = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version;
+    let chineseInjected = false;
+    let hotInjectCalls = 0;
+    const watchRes = await cli.runWatchDaemon({
+      stateDir: tmpState,
+      silent: true,
+      handleSignals: false,
+      pollIntervalMs: 5,
+      maxCycles: 2,
+      noLaunch: true,
+      _discoverWindow: async () => ({
+        running: true,
+        cdpEnabled: true,
+        pageFound: true,
+        active: true,
+        version: expectedVersion,
+        hasIpcBridge: true,
+        ipcBackendVersion: expectedVersion,
+        effectiveBackendVersion: expectedVersion,
+        chineseActive: chineseInjected,
+        chineseBrandTitle: 'english',
+        origin: 'http://127.0.0.1:61099',
+        origins: ['http://127.0.0.1:61099']
+      }),
+      _ensureBridge: async () => ({ ready: true, backendSource: 'electron-ipc' }),
+      _hotInject: async () => {
+        hotInjectCalls++;
+        chineseInjected = true;
+        return { ok: true, injectedCount: 1, chineseInjected: true, windowCount: 1 };
+      }
+    });
+    assert.equal(watchRes.ok, true);
+    assert.equal(hotInjectCalls, 1, 'watch 应在检测到 chineseActive=false 时精确触发一次热注入');
+    assert.equal(chineseInjected, true);
+  } finally {
+    fs.rmSync(tmpState, { recursive: true, force: true });
+  }
+});
+
+test('watch keepWaiting 守护模式：客户端未运行时不因 startupTimeout 退出，关闭后清理桥接并待机等待重连', async () => {
+  const tmpState = fs.mkdtempSync(path.join(os.tmpdir(), 'ag-watch-keepwaiting-'));
+  try {
+    const expectedVersion = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version;
+    let step = 0;
+    let injectCalls = 0;
+    const watchRes = await cli.runWatchDaemon({
+      stateDir: tmpState,
+      silent: true,
+      handleSignals: false,
+      startupTimeoutMs: 1,
+      startupPollMs: 5,
+      idleWaitPollMs: 5,
+      pollIntervalMs: 5,
+      maxConsecutiveMisses: 1,
+      maxCycles: 4,
+      keepWaiting: true,
+      _discoverWindow: async () => {
+        step++;
+        if (step === 1) return { running: false, pageFound: false };
+        if (step === 2) {
+          return {
+            running: true,
+            cdpEnabled: true,
+            pageFound: true,
+            active: false,
+            version: expectedVersion,
+            hasIpcBridge: true,
+            ipcBackendVersion: expectedVersion,
+            effectiveBackendVersion: expectedVersion,
+            chineseActive: true,
+            origin: 'http://127.0.0.1:61099',
+            origins: ['http://127.0.0.1:61099']
+          };
+        }
+        return { running: false, pageFound: false };
+      },
+      _ensureBridge: async () => ({ ready: true, backendSource: 'electron-ipc' }),
+      _hotInject: async () => {
+        injectCalls++;
+        return { ok: true, injectedCount: 1, windowCount: 1 };
+      }
+    });
+    assert.equal(watchRes.ok, true);
+    assert.equal(watchRes.exitReason, 'max_cycles', 'keepWaiting 模式下不应因 startup_timeout 或 window_closed 提前退出');
+    assert.equal(injectCalls, 1);
+  } finally {
+    fs.rmSync(tmpState, { recursive: true, force: true });
+  }
+});

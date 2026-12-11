@@ -24,8 +24,22 @@ const {
 } = require('./meter-collector');
 const { normalizeProxyUrl, normalizeBypassListForCompare, parseAndValidateProxyUrl, redactProxyUrl } = require('./meter-proxy');
 const { getStateDir, findAsarPath, builtinAsar } = require('./asar-engine');
+const { inspectMacAsarIntegrity } = require('./macos-binary-utils');
+const { resolveChineseRuntimeAssets } = require('./install');
 const { PROJECT_VERSION, getHostCoreBuildId } = require('./modules-config');
 const { compareVersions } = require('./meter-core');
+
+function canUseMacLiveChinese(customAsarPath = null) {
+  try {
+    const targetAsar = customAsarPath || findAsarPath();
+    if (!targetAsar) return false;
+    const integ = inspectMacAsarIntegrity(targetAsar);
+    if (!integ || integ.patchRisk !== 'blocked_integrity') return false;
+    return Boolean(resolveChineseRuntimeAssets(getStateDir()));
+  } catch {
+    return false;
+  }
+}
 
 function resolveLiveHostTargetVersion() {
   const envVer = String(process.env.AG_HOST_VERSION || '').trim();
@@ -92,7 +106,8 @@ function resolveLiveBootChineseSnapshot(customAsarPath = null) {
     const disk = inspectDiskModules(customAsarPath || null);
     const ch = cfg?.modules?.chinese || {};
     const diskReady = disk.chineseReady !== undefined ? Boolean(disk.chineseReady) : Boolean(disk.chinese);
-    const active = Boolean(ch.enabled && String(ch.language || '').toLowerCase() !== 'en' && diskReady);
+    const liveReady = !diskReady && canUseMacLiveChinese(customAsarPath);
+    const active = Boolean(ch.enabled && String(ch.language || '').toLowerCase() !== 'en' && (diskReady || liveReady));
     snap = {
       enabled: active,
       language: String(ch.language || (ch.enabled ? 'zh-CN' : 'en'))
@@ -436,7 +451,7 @@ function createLiveRequestHandler({ api, secret, getAllowedOrigins = null, onShu
           const targetEnable = Boolean(request?.enable);
           const disk = inspectDiskModules(extra.asarPath || null);
           const hasDiskCapability = mod === 'chinese'
-            ? Boolean(disk.chineseReady)
+            ? (Boolean(disk.chineseReady) || canUseMacLiveChinese(extra.asarPath || null))
             : (mod === 'proxy' ? Boolean(disk.proxyReady) : Boolean(disk.meterReady));
 
           // 在热挂载模式或未持久化注入下尝试开启未注入模块时，给出可执行的外部补装指引，不假报切换成功

@@ -76,6 +76,10 @@ function buildWatchArgs(options = {}) {
   return args;
 }
 
+function isElectronAppBinary(binPath) {
+  return /\.app\/Contents\/MacOS\//i.test(String(binPath || ''));
+}
+
 function buildLaunchAgentPlist(options = {}) {
   const nodePath = resolveNodePath(options.nodePath);
   // launchd restarts the watcher after it exits. Wait for the user's app instead
@@ -85,6 +89,10 @@ function buildLaunchAgentPlist(options = {}) {
   const logPath = options.logPath || path.join(homeDir, 'Library', 'Logs', 'antigravity-context-meter.log');
   const label = options.label || LABEL;
   const envPath = options.envPath || '/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin';
+  const needElectronAsNode = options.electronRunAsNode === true || isElectronAppBinary(nodePath);
+  const extraEnvEntries = needElectronAsNode
+    ? '\n    <key>ELECTRON_RUN_AS_NODE</key>\n    <string>1</string>'
+    : '';
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -101,7 +109,7 @@ ${args.map((a) => `    <string>${escapeXml(a)}</string>`).join('\n')}
     <key>PATH</key>
     <string>${escapeXml(envPath)}</string>
     <key>HOME</key>
-    <string>${escapeXml(homeDir)}</string>
+    <string>${escapeXml(homeDir)}</string>${extraEnvEntries}
   </dict>
   <key>RunAtLoad</key>
   <true/>

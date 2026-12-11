@@ -815,6 +815,8 @@ async function queryLiveWindow(options = {}) {
           } : null,
           effectiveBackendSource: backendStatus?.backendSource || (ipcRuntimeInfo?.backendVersion ? 'electron-ipc' : null),
           effectiveBackendVersion: backendStatus?.backendVersion || quotaState?.state?.collectorVersion || ipcRuntimeInfo?.backendVersion || null,
+          chineseActive: Boolean(window.__AGY_I18N_LIVE_LOADED__ || (window.__AGY_I18N_CONFIG__ && window.__AGY_I18N_CONFIG__.enabled && typeof window.__AGY_RUN_FULL_SCAN__ === 'function')),
+          chineseBrandTitle: (window.__AGY_I18N_CONFIG__ && window.__AGY_I18N_CONFIG__.brandTitle) || null,
           badgeText: root?.getElementById('amount')?.textContent || null,
           route: s?.route || null,
           latest: s?.latest || null
@@ -1012,7 +1014,11 @@ async function ensureLiveBridgeIfNeeded(liveSnapshot = null, options = {}) {
     AG_LIVE_STAMP_PATH: stagingStamp,
     ...(expectedOrigins.length ? { AG_LIVE_ORIGINS: JSON.stringify(expectedOrigins) } : {})
   };
-  delete childEnv.ELECTRON_RUN_AS_NODE;
+  if (/\.app\/Contents\/MacOS\//i.test(String(process.execPath || ''))) {
+    childEnv.ELECTRON_RUN_AS_NODE = '1';
+  } else {
+    delete childEnv.ELECTRON_RUN_AS_NODE;
+  }
 
   const originsB64 = expectedOrigins.length
     ? Buffer.from(JSON.stringify(expectedOrigins), 'utf8').toString('base64')
@@ -1300,9 +1306,27 @@ async function runWatchDaemon(options = {}) {
 
   const startupTimeoutMs = options.startupTimeoutMs ?? Number(process.env.AG_WATCH_STARTUP_TIMEOUT_MS || 60000);
   const startupPollMs = options.startupPollMs ?? Number(process.env.AG_WATCH_STARTUP_POLL_MS || 1000);
+  const idleWaitPollMs = options.idleWaitPollMs ?? Number(process.env.AG_WATCH_IDLE_POLL_MS || 5000);
+  const keepWaiting = Boolean(options.keepWaiting);
   const pollIntervalMs = options.pollIntervalMs ?? Number(process.env.AG_WATCH_POLL_MS || 3000);
   const maxConsecutiveMisses = options.maxConsecutiveMisses ?? Number(process.env.AG_WATCH_MAX_MISSES || 3);
   const maxCycles = options.maxCycles ?? Infinity;
+
+  // 防止 macOS LaunchAgent 长期运行导致日志文件无限膨胀（超过 512KB 时保留最近 64KB）
+  try {
+    const watchLogPath = path.join(os.homedir(), 'Library', 'Logs', 'antigravity-context-meter.log');
+    if (process.platform === 'darwin' && fs.existsSync(watchLogPath)) {
+      const st = fs.statSync(watchLogPath);
+      if (st.size > 512 * 1024) {
+        const fd = fs.openSync(watchLogPath, 'r');
+        const keepBytes = 64 * 1024;
+        const buf = Buffer.alloc(keepBytes);
+        fs.readSync(fd, buf, 0, keepBytes, Math.max(0, st.size - keepBytes));
+        fs.closeSync(fd);
+        fs.writeFileSync(watchLogPath, Buffer.concat([Buffer.from('--- [log auto-rotated >512KB] ---\n'), buf]));
+      }
+    }
+  } catch {}
 
   let stopped = false;
   let selfReloaded = false;
@@ -1430,17 +1454,21 @@ async function runWatchDaemon(options = {}) {
           }
           await stopLiveBridge({ stateDir });
           cleanupLockfile();
-          const reloadArgs = [stagedScript || expectedScript, 'watch', '--no-launch'];
-          if (options.port) reloadArgs.push('--port', String(options.port));
-          if (options.customPath) reloadArgs.push('--path', options.customPath);
-          const reloadSpawner = options._spawnSelfReload || spawn;
-          const child = reloadSpawner(process.execPath, reloadArgs, {
-            detached: true,
-            stdio: 'ignore',
-            windowsHide: true,
-            env: { ...process.env, AG_METER_STATE_DIR: stateDir }
-          });
-          child?.unref?.();
+          // 在 macOS launchd (KeepAlive) 托管下直接退出由 launchd 拉起新版，避免产生脱离托管的双重 watch/live-host 孤儿进程
+          const managedByLaunchd = process.platform === 'darwin' && /antigravity-context-meter/i.test(String(process.env.XPC_SERVICE_NAME || ''));
+          if (!managedByLaunchd) {
+            const reloadArgs = [stagedScript || expectedScript, 'watch', '--no-launch'];
+            if (options.port) reloadArgs.push('--port', String(options.port));
+            if (options.customPath) reloadArgs.push('--path', options.customPath);
+            const reloadSpawner = options._spawnSelfReload || spawn;
+            const child = reloadSpawner(process.execPath, reloadArgs, {
+              detached: true,
+              stdio: 'ignore',
+              windowsHide: true,
+              env: { ...process.env, AG_METER_STATE_DIR: stateDir }
+            });
+            child?.unref?.();
+          }
           selfReloaded = true;
           exitReason = 'host_bundle_reloaded';
           break;
@@ -1486,16 +1514,33 @@ async function runWatchDaemon(options = {}) {
               }
             }
           }
-          if (Date.now() - startedAt >= startupTimeoutMs) {
+          if (!keepWaiting && Date.now() - startedAt >= startupTimeoutMs) {
             exitReason = (live && live.running && live.cdpEnabled === false) ? 'cdp_not_enabled' : 'startup_timeout';
             break;
           }
-          await sleep(startupPollMs);
+          if (keepWaiting && live && !live.running) {
+            warnedMissingCdp = false;
+            cdpRestartPrompted = false;
+          }
+          const waitDelay = (keepWaiting && Date.now() - startedAt >= startupTimeoutMs) ? idleWaitPollMs : startupPollMs;
+          await sleep(waitDelay);
           continue;
         }
 
         consecutiveMisses++;
         if (consecutiveMisses >= maxConsecutiveMisses) {
+          if (keepWaiting) {
+            await stopLiveBridge({ stateDir });
+            if (!options.silent) {
+              console.log('😴 [Watch] 检测到 Antigravity 已关闭，已清理桥接并进入低功耗待机等待下次启动...');
+            }
+            windowEverSeen = false;
+            consecutiveMisses = 0;
+            warnedMissingCdp = false;
+            cdpRestartPrompted = false;
+            await sleep(idleWaitPollMs);
+            continue;
+          }
           exitReason = 'window_closed';
           break;
         }
@@ -1509,11 +1554,13 @@ async function runWatchDaemon(options = {}) {
       consecutiveMisses = 0;
 
       let meterEnabled = true;
+      let chineseCfg = null;
       try {
         const cfg = loadModulesConfig({ stateDir });
         if (cfg?.modules?.meter?.enabled === false) {
           meterEnabled = false;
         }
+        chineseCfg = cfg?.modules?.chinese || null;
       } catch {}
 
       if (!meterEnabled) {
@@ -1543,11 +1590,22 @@ async function runWatchDaemon(options = {}) {
           (!live.hasIpcBridge || live.ipcBackendVersion !== expectedVersion) &&
           (!coveredByLiveSession || !live.liveBridgeAttached || live.liveBridgeAttached.version !== expectedVersion)
         );
+        const chineseDesired = Boolean(
+          chineseCfg && (
+            (chineseCfg.enabled && String(chineseCfg.language || '').toLowerCase() !== 'en') ||
+            (chineseCfg.brandTitle && chineseCfg.brandTitle !== 'english')
+          )
+        );
+        const needsChineseSync = Boolean(
+          (chineseDesired && live.chineseActive === false) ||
+          (live.chineseActive === true && chineseCfg?.brandTitle && live.chineseBrandTitle && live.chineseBrandTitle !== chineseCfg.brandTitle)
+        );
         const needsInject = Boolean(
           !live.active ||
           live.version !== expectedVersion ||
           (live.effectiveBackendVersion && live.effectiveBackendVersion !== expectedVersion) ||
-          needsBridge
+          needsBridge ||
+          needsChineseSync
         );
 
         if (needsBridge || needsInject) {
@@ -1575,6 +1633,9 @@ async function runWatchDaemon(options = {}) {
         break;
       }
       await sleep(pollIntervalMs);
+    }
+    if (!stopped && !selfReloaded && cycles >= maxCycles && exitReason === 'stopped') {
+      exitReason = 'max_cycles';
     }
   } finally {
     if (options.handleSignals !== false) {
@@ -2246,6 +2307,7 @@ async function main() {
       autoRecover: getStagedLiveRuntime()?.dir !== __dirname,
       autoBootstrapHost: !isNoLaunch,
       autoLaunch: !isNoLaunch,
+      keepWaiting: isNoLaunch && !process.env.AG_WATCH_STARTUP_TIMEOUT_MS && process.env.AG_METER_TEST_MODE !== '1' && process.env.NODE_ENV !== 'test',
       relaunch: isRelaunch
     });
     if (!res.alreadyRunning && !res.selfReloaded) {
@@ -2478,14 +2540,18 @@ async function main() {
       asarPreload = asar.extractFile(asarPath, 'dist/preload.js').toString('utf8');
     } catch {}
 
+    const macIntegrity = asarPath ? inspectMacAsarIntegrity(asarPath) : null;
+    const isMacLiveOnly = Boolean(macIntegrity?.patchRisk === 'blocked_integrity');
+    const liveNote = isMacLiveOnly ? '（macOS 免改盘热挂载模式，由 cli.js watch / live 加载）' : '';
+
     console.log('📦 [Antigravity 统一模块状态总览]');
     console.log('1. 上下文与 Token 监控 (ContextMeter):');
     console.log(`   - 配置状态: ${cfg.modules.meter.enabled ? '🟢 已启用' : '⚪ 已禁用'}`);
-    console.log(`   - 磁盘注入: ${asarUtils.includes('installContextMeter') ? '✅ 已注入' : '⚪ 未注入'}`);
+    console.log(`   - 磁盘注入: ${asarUtils.includes('installContextMeter') ? '✅ 已注入' : `⚪ 未注入${liveNote}`}`);
 
     console.log('2. 客户端界面汉化 (Chinese Desktop):');
     console.log(`   - 配置状态: ${cfg.modules.chinese.enabled ? '🟢 已启用' : '⚪ 已禁用'}`);
-    console.log(`   - 磁盘注入: ${asarPreload.includes('Antigravity Chinese Localization') ? '✅ 已注入' : '⚪ 未注入'}`);
+    console.log(`   - 磁盘注入: ${asarPreload.includes('Antigravity Chinese Localization') ? '✅ 已注入' : `⚪ 未注入${liveNote}`}`);
     if (cfg.modules.chinese.migratedFrom) {
       console.log(`   - 迁移来源: ${cfg.modules.chinese.migratedFrom}`);
     }
@@ -2506,8 +2572,20 @@ async function main() {
     cfg.modules.chinese.language = enable ? 'zh-CN' : 'en';
     cfg.modules.chinese.lastUpdated = new Date().toISOString();
     saveModulesConfig(cfg);
-    await install({ path: customPath, modules: { chinese: { enabled: enable, language: cfg.modules.chinese.language } } });
-    console.log(`✅ 客户端界面汉化模块已${enable ? '开启' : '关闭'}并完成 ASAR 注入同步！`);
+    const resolvedAsar = customPath || findAsarPath();
+    const macIntegrity = resolvedAsar ? inspectMacAsarIntegrity(resolvedAsar) : null;
+    if (macIntegrity?.patchRisk === 'blocked_integrity' && !isForceMacAsar) {
+      const hotRes = await tryHotInjectDetailed({ source: cmd });
+      if (hotRes && hotRes.ok) {
+        console.log(`✅ 客户端界面汉化模块已${enable ? '开启' : '关闭'}（macOS 免改盘热注入已同步到运行中的窗口${enable ? '' : '，刷新/重启窗口后恢复英文'}）！`);
+      } else {
+        console.log(`✅ 客户端界面汉化模块配置已${enable ? '开启' : '关闭'}（${cfg.modules.chinese.language}）。`);
+        console.log('ℹ️  检测到 macOS ElectronAsarIntegrity (SHA256) 完整性保护，已自动跳过改盘；请运行 `node cli.js watch`（或 `node cli.js live`）免改盘热挂载上下文查看器与中文界面。');
+      }
+    } else {
+      await install({ path: customPath, forceMacAsar: isForceMacAsar, modules: { chinese: { enabled: enable, language: cfg.modules.chinese.language } } });
+      console.log(`✅ 客户端界面汉化模块已${enable ? '开启' : '关闭'}并完成 ASAR 注入同步！`);
+    }
   } else if (cmd === 'proxy:enable' || cmd === 'proxy:disable') {
     const { loadModulesConfig, saveModulesConfig } = require('./modules-config');
     const cfg = loadModulesConfig();

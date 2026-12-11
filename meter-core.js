@@ -8650,8 +8650,8 @@
       if (u.protocol !== 'https:') return false;
       if (u.hostname === 'github.com') {
         const pathname = u.pathname.replace(/\/+$/, '');
-        const repoPrefix = '/elviscjn-cjn/antigravity-context-viewer';
-        return pathname === repoPrefix || pathname.startsWith(repoPrefix + '/');
+        const allowedPrefixes = ['/yyh201816/baixiong-context-viewer', '/elviscjn-cjn/antigravity-context-viewer'];
+        return allowedPrefixes.some(repoPrefix => pathname === repoPrefix || pathname.startsWith(repoPrefix + '/'));
       }
       if (u.hostname === 'linux.do') {
         const pathname = u.pathname.replace(/\/+$/, '');

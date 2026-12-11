@@ -159,3 +159,20 @@ test('autostart 7: Windows 未写入时启用会调用 reg add 携带 /f', async
   assert.ok(addCall.includes('/f'));
   assert.ok(addCall.includes('C:\\node.exe C:\\tools\\cli.js watch --port 58322'));
 });
+
+test('autostart 8: macOS 使用 Electron 二进制作为运行时会自动注入 ELECTRON_RUN_AS_NODE=1', () => {
+  const electronPlist = buildLaunchAgentPlist({
+    nodePath: '/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper',
+    scriptPath: '/Users/alice/baixiong/cli.js',
+    homeDir: '/Users/alice'
+  });
+  assert.ok(electronPlist.includes('<key>ELECTRON_RUN_AS_NODE</key>'));
+  assert.ok(electronPlist.includes('<string>1</string>'));
+
+  const nodePlist = buildLaunchAgentPlist({
+    nodePath: '/opt/homebrew/bin/node',
+    scriptPath: '/Users/alice/baixiong/cli.js',
+    homeDir: '/Users/alice'
+  });
+  assert.ok(!nodePlist.includes('ELECTRON_RUN_AS_NODE'));
+});
